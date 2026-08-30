@@ -1,7 +1,7 @@
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.summarize_atof import load_events, summarize
 
@@ -81,6 +81,26 @@ class SummarizeAtofTests(unittest.TestCase):
         self.assertEqual(summary["tool_errors"], 1)
         self.assertEqual(summary["statuses"]["error"], 1)
 
+    def test_detects_failed_tool_payload_when_scope_status_is_ok(self) -> None:
+        summary = summarize(
+            [
+                {
+                    "kind": "scope",
+                    "category": "tool",
+                    "scope_category": "end",
+                    "metadata": {"otel.status_code": "OK"},
+                    "data": {
+                        "exit_code": -1,
+                        "error": "command blocked",
+                        "status": "blocked",
+                    },
+                }
+            ]
+        )
+
+        self.assertEqual(summary["tool_errors"], 1)
+        self.assertEqual(summary["statuses"]["OK"], 1)
+
     def test_rejects_invalid_json(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"
@@ -92,4 +112,3 @@ class SummarizeAtofTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

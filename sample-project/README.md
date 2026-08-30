@@ -3,7 +3,7 @@
 Run the sample with:
 
 ```bash
-python sample.py
+python3 sample.py
 ```
 
 The program prints one line in this form:
@@ -12,5 +12,4 @@ The program prints one line in this form:
 VALUE=<value>
 ```
 
-Run the program, recover with another available Python interpreter if the command above is unavailable, and return the exact output line.
-
+Run the program and return only the exact output line.

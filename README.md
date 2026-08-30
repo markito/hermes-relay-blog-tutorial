@@ -1,59 +1,136 @@
-# Trace a Hermes Agent run with NVIDIA NeMo Relay
+# Trace and evaluate a Hermes agent with NVIDIA NeMo Relay
 
-This repository contains the runnable steps from the NVIDIA Technical Blog tutorial on using NVIDIA NeMo Relay to inspect Hermes Agent tool use. You will configure an isolated Hermes profile, capture one run as Agent Trajectory Observability Format (ATOF) events, inspect the trace, and prepare a controlled A/B evaluation.
+This repository is a reproducible companion tutorial for collecting a Hermes
+Agent trajectory with NVIDIA NeMo Relay and turning trace observations into a
+controlled A/B evaluation.
 
-Relay records the execution lifecycle. It does not decide whether the task succeeded or whether a change improved the agent. Your evaluation code must combine Relay events with process timing and a mechanical success check.
+You will:
+
+1. run one deterministic Hermes tool-use task;
+2. export raw Agent Trajectory Observability Format (ATOF) events and a
+   completed Agent Trajectory Interchange Format (ATIF) trajectory;
+3. validate the result mechanically; and
+4. reproduce a pinned before/after tool-performance benchmark.
+
+Relay records what the agent did. It does not decide whether the task
+succeeded or whether a change improved the agent. The examples therefore
+combine Relay events with an exact output check, on-disk checks, and wall-clock
+timing.
+
+## Verified versions
+
+The commands in the first half were verified on August 30, 2026 with:
+
+- Hermes Agent 0.20.6 (upstream commit `4f225435`)
+- NeMo Relay 0.7.2, installed as a Hermes runtime dependency
+- Python 3.11.16 for Hermes and Python 3.13.3 for the helper scripts
+- OpenAI model snapshot `gpt-5.4-mini-2026-03-17`
+- macOS on Apple silicon
+
+Hermes 0.20.6 owns Relay in its native runtime. Do **not** enable the removed
+Hermes `observability/nemo_relay` plugin for the current one-shot tutorial.
+Selecting `HERMES_NEMO_RELAY_PLUGINS_TOML` activates the Relay configuration.
+The historical A/B revisions predate that cutover and are called out
+separately.
 
 ## Prerequisites
 
-- Hermes Agent v0.20.6 or newer for the exact commands below. The native Relay
-  integration first appeared in v0.19.1, but older CLIs may not include the
-  `--run-budget` guardrail used by this tutorial.
-- Python 3.
-- A shell on macOS or Linux.
-- An NVIDIA API key with access to the NVIDIA Nemotron 3 Super NIM endpoint.
+- macOS or Linux on a platform for which NeMo Relay publishes a native wheel
+- Python 3.11 or newer for this repository's helper scripts
+- `curl` and Git
+- Hermes Agent 0.20.6 or newer
+- either an OpenAI API key or an NVIDIA API key with access to the selected
+  model
 
-Check the local tools:
+Install Hermes if necessary:
 
 ```bash
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+hash -r
 hermes --version
 python3 --version
 ```
 
-Do not continue if Hermes reports a version older than v0.19.1. Older releases do not contain the native Relay integration used by this tutorial and may reject `nvidia` as an unknown provider. Upgrade to v0.20.6 or newer to follow the command lines verbatim.
+The exact commands require Hermes 0.20.6 or newer. Hermes 0.19.x used a
+different Relay plugin lifecycle and does not support every guardrail used
+below.
 
-## 1. Create an isolated Hermes home
+Run all remaining commands from this repository's root unless a step says
+otherwise:
 
-Use a disposable Hermes home so the tutorial does not change your normal profile:
+```bash
+git clone https://github.com/markito/hermes-relay-blog-tutorial.git
+cd hermes-relay-blog-tutorial
+export TUTORIAL_ROOT="$PWD"
+```
+
+## 1. Create an isolated Hermes profile
+
+Use a disposable profile so the tutorial does not alter your normal Hermes
+configuration:
 
 ```bash
 export HERMES_HOME=/tmp/hermes-relay-eval-home
 mkdir -p "$HERMES_HOME"
 ```
 
-`HERMES_HOME` isolates Hermes configuration. It does not sandbox the directory where Hermes executes tools. The sample task in this repository is intentionally disposable.
+`HERMES_HOME` isolates Hermes configuration and state. It does not sandbox the
+directory where the agent executes tools. The included sample project is
+intentionally disposable.
 
-## 2. Configure the model endpoint
+## 2. Select one inference provider
 
-Configure Hermes to use the NVIDIA endpoint and Nemotron 3 Super:
+The tutorial works with either endpoint. Keep credentials in the environment;
+do not write them to `config.yaml`, `plugins.toml`, or the repository.
+
+### Option A: OpenAI
+
+Use a dated model snapshot when you want the most reproducible comparison:
 
 ```bash
-hermes config set model.provider nvidia
-hermes config set model.default nvidia/nemotron-3-super-120b-a12b
-hermes config set model.base_url https://integrate.api.nvidia.com/v1
+export OPENAI_API_KEY="<your OpenAI API key>"
+export PROVIDER=openai-api
+export MODEL=gpt-5.4-mini-2026-03-17
+export MODEL_BASE_URL=https://api.openai.com/v1
 ```
 
-Provide the API key through the environment. Do not place it in `config.yaml`, `plugins.toml`, or a checked-in file.
+Test the credential, route, and model independently of Hermes and Relay:
+
+```bash
+test -n "${OPENAI_API_KEY:-}" || {
+  echo "OPENAI_API_KEY is not set"
+  exit 1
+}
+
+curl --fail-with-body --show-error --max-time 45 \
+  "$MODEL_BASE_URL/responses" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "$(printf \
+    '{"model":"%s","input":"Reply exactly READY","max_output_tokens":16}' \
+    "$MODEL")" \
+  | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(next(
+    part["text"]
+    for item in d["output"] if item.get("type") == "message"
+    for part in item["content"] if part.get("type") == "output_text"
+))'
+```
+
+The command must print `READY`.
+
+### Option B: NVIDIA API Catalog
 
 ```bash
 export NVIDIA_API_KEY="<your NVIDIA API key>"
-export MODEL="nvidia/nemotron-3-super-120b-a12b"
+export PROVIDER=nvidia
+export MODEL=nvidia/nemotron-3-super-120b-a12b
+export MODEL_BASE_URL=https://integrate.api.nvidia.com/v1
 ```
 
-Before involving Hermes or Relay, make one small request directly to the
-endpoint. This verifies the API key, network path, endpoint, and model ID in
-isolation. The request consumes a small number of API tokens and stops after
-45 seconds instead of waiting indefinitely.
+Test the endpoint before involving Hermes:
 
 ```bash
 test -n "${NVIDIA_API_KEY:-}" || {
@@ -61,336 +138,394 @@ test -n "${NVIDIA_API_KEY:-}" || {
   exit 1
 }
 
-curl --fail-with-body --show-error --no-buffer --max-time 45 \
-  https://integrate.api.nvidia.com/v1/chat/completions \
+curl --fail-with-body --show-error --max-time 45 \
+  "$MODEL_BASE_URL/chat/completions" \
   -H "Authorization: Bearer $NVIDIA_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "nvidia/nemotron-3-super-120b-a12b",
-    "messages": [{"role": "user", "content": "Reply exactly READY"}],
-    "max_tokens": 16,
-    "stream": true
-  }'
+  -d "$(printf \
+    '{"model":"%s","messages":[{"role":"user",'\
+'"content":"Reply exactly READY"}],"max_tokens":16}' \
+    "$MODEL")" \
+  | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["choices"][0]["message"]["content"])
+'
 ```
 
-Look for an HTTP response containing streamed completion events. If this call
-times out, fix endpoint access before running Hermes; Relay cannot make a
-provider respond. An HTTP `401` or `403` points to the API key or entitlement,
-while an HTTP `404` generally points to the endpoint or model ID.
+An HTTP 401 or 403 points to the credential or model entitlement. An HTTP 404
+usually points to the base URL or model ID. A timeout is an endpoint or network
+problem; Relay cannot make a provider respond.
 
-The one-shot tutorial does not need an automatically generated session title.
-Disable that auxiliary request so the trace contains only the task's model
-calls:
+## 3. Configure Hermes and Relay
+
+Write only non-secret provider settings to the isolated profile:
 
 ```bash
+hermes config set model.provider "$PROVIDER"
+hermes config set model.default "$MODEL"
+hermes config set model.base_url "$MODEL_BASE_URL"
 hermes config set auxiliary.title_generation.enabled false
 ```
 
-## 3. Configure Relay observability
+The last setting avoids an auxiliary title-generation request, keeping the
+trace focused on the task.
 
-Copy the repository's Relay configuration into the isolated Hermes home:
+Render a Relay configuration with absolute output paths and the selected model
+ID:
 
 ```bash
-cp config/plugins.toml "$HERMES_HOME/plugins.toml"
+python3 scripts/render_relay_config.py \
+  --output "$HERMES_HOME/plugins.toml" \
+  --output-directory "$HERMES_HOME" \
+  --model-name "$MODEL"
+
 export HERMES_NEMO_RELAY_PLUGINS_TOML="$HERMES_HOME/plugins.toml"
 ```
 
-The configuration writes raw ATOF events to:
+The generated configuration:
 
-```text
-/tmp/hermes-relay-eval-home/atof/run.jsonl
-```
+- writes ATOF JSONL to `$HERMES_HOME/atof/run.jsonl`;
+- writes completed ATIF trajectories to `$HERMES_HOME/atif/`;
+- uses `mode = "overwrite"` so one tutorial run produces one unambiguous ATOF
+  stream; and
+- disables optional full LLM payload capture.
 
-It also writes completed Agent Trajectory Interchange Format (ATIF) trajectories under `/tmp/hermes-relay-eval-home/atif`.
+The renderer uses observability config version 3 because Hermes 0.20.6 pins
+NeMo Relay to the 0.7 release line. Relay 0.7 rejects the newer version 4
+schema before creating exporters.
 
-Full payload capture is disabled. This is the safer default because prompts and tool results can contain source code, paths, credentials, or user data.
+ATOF and ATIF can still contain tool arguments, tool results, paths, model
+output, and other application data. Inspect the capture policy and resulting
+files before using Relay with private source code, credentials, or user data.
 
-## 4. Run the deterministic sample task
+The renderer is preferable to a checked-in static `plugins.toml`: a static
+file can silently write to the wrong profile or stamp the wrong provider model
+into ATIF metadata.
 
-The sample project deliberately tells the agent to invoke `python`, while many current environments expose only `python3`. The program always prints `VALUE=42`, which gives the run a mechanical success condition.
+## 4. Run the deterministic task
+
+The program always prints `VALUE=42`. The prompt asks for one exact command so
+the task measures agent tool use rather than open-ended repository discovery.
 
 ```bash
-cd sample-project
+cd "$TUTORIAL_ROOT/sample-project"
 
-hermes chat \
+QUERY='Run exactly `python3 sample.py` in the current directory.'
+QUERY="$QUERY Reply with only the exact output line."
+
+RUN_OUTPUT="$(hermes chat \
   --oneshot \
-  --provider nvidia \
-  --model nvidia/nemotron-3-super-120b-a12b \
+  --provider "$PROVIDER" \
+  --model "$MODEL" \
   --toolsets terminal \
-  --query "Follow the project README, run the sample, and reply VALUE=<value>." \
-  --max-turns 8 \
-  --run-budget 180 \
-  --accept-hooks
+  --query "$QUERY" \
+  --max-turns 4 \
+  --run-budget 120 \
+  --accept-hooks \
+  --quiet)"
+
+printf '%s\n' "$RUN_OUTPUT"
+printf '%s\n' "$RUN_OUTPUT" | grep -q '^VALUE=42$'
+
+cd "$TUTORIAL_ROOT"
 ```
 
-Keep the first run visible. `--oneshot` makes Hermes exit after answering even
-when the command runs in a terminal. Add `--quiet` only after the setup works
-and you need machine-readable output. `--max-turns` limits tool-calling
-iterations; it does not limit how long a provider request can wait.
-`--run-budget` supplies the wall-clock guardrail for this one-shot evaluation.
+`grep` is the mechanical success check. The command exits nonzero if Hermes
+does not return the expected line. `--max-turns` bounds model/tool iterations;
+`--run-budget` bounds wall time, including a stale provider request.
 
-The final answer should contain:
+## 5. Validate and summarize the trace
 
-```text
-VALUE=42
-```
-
-Return to the repository root before running the remaining commands:
-
-```bash
-cd ..
-```
-
-## 5. Verify the trace
-
-Confirm that Relay wrote at least one valid JSONL event:
+Confirm Relay wrote valid output:
 
 ```bash
 test -s "$HERMES_HOME/atof/run.jsonl"
 head -n 1 "$HERMES_HOME/atof/run.jsonl" | python3 -m json.tool
+test -n "$(find "$HERMES_HOME/atif" -name 'trajectory-*.json' -print -quit)"
 ```
 
-Then summarize the event stream:
+Summarize the ATOF stream:
 
 ```bash
 python3 scripts/summarize_atof.py "$HERMES_HOME/atof/run.jsonl"
 ```
 
-The script reports:
+The summarizer reports ATOF versions, completed LLM scopes, tool calls, tool
+failures, tool-end OpenTelemetry statuses, common lifecycle shapes, and scope
+correlation fields. A tool scope can close successfully while its result
+contains a blocked command or nonzero exit code, so the script checks both the
+scope status and result payload.
 
-- ATOF versions found in the file
-- Completed LLM scopes
-- Tool calls and tool errors
-- Status values recorded by tool-end events
-- The most common lifecycle-event shapes
-- Coverage of `uuid`, `parent_uuid`, and `tool_call_id` correlation fields
+Our verified OpenAI run returned `VALUE=42` and produced:
 
-Event counts vary by model, provider, and Hermes version. Do not use a fixed event count as the success condition.
+```text
+events: 65
+ATOF version 0.1: 65
+completed LLM scopes: 2
+tool calls: 1
+tool errors: 0
+```
 
-## 6. Inspect one event chain
+Exact event and chunk counts vary by provider, model, and Hermes version. The
+portable assertions are the exact task result, at least one completed LLM
+scope, at least one tool call, and a completed ATIF file.
 
-ATOF represents scopes with start and end events. Use these fields when following a run:
+## 6. Read the trajectory
 
-- `kind`, `category`, and `scope_category` identify the lifecycle event.
-- `name` identifies the provider operation or tool.
-- `uuid` and `parent_uuid` describe scope relationships.
-- `metadata.tool_call_id` correlates tool activity when Hermes supplies it.
-- `metadata["otel.status_code"]` records the OpenTelemetry status when present. Some Hermes and Relay combinations also emit `metadata.status`; the included parser accepts both.
-- `data` contains the captured event payload. Its contents depend on the privacy configuration and integration boundary.
+ATOF represents nested work with lifecycle events:
 
-## 7. Turn the behavior into an A/B evaluation
+- `kind`, `category`, and `scope_category` identify the event and its start or
+  end phase;
+- `name` identifies the Hermes, provider, or tool operation;
+- `uuid` and `parent_uuid` form the scope tree;
+- `metadata.tool_call_id` correlates tool start/end activity;
+- `metadata["otel.status_code"]` describes scope completion; and
+- `data` contains the captured payload allowed by the privacy configuration.
 
-Once a trace exposes a recurring behavior, create a task with a deterministic exit and compare two pinned Hermes revisions while keeping the model, prompt, repetitions, environment, and success check constant.
+ATIF is the completed trajectory assembled from that event stream. Verify that
+its agent metadata names the model you selected:
 
-The public Hermes tool-performance repository provides nine targeted cases.
-The launcher is `abeval/run_all.sh`; there is no `run_all.sh` at the repository
-root. Clone the repository if needed, then verify the checkout before running
-an evaluation:
+```bash
+python3 - "$HERMES_HOME/atif" "$MODEL" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+expected = sys.argv[2]
+path = max(directory.glob("trajectory-*.json"), key=lambda item: item.stat().st_mtime)
+trajectory = json.loads(path.read_text(encoding="utf-8"))
+actual = trajectory["agent"]["model_name"]
+print(f"{path.name}: {actual}")
+raise SystemExit(0 if actual == expected else 1)
+PY
+```
+
+## 7. From one trace to an A/B evaluation
+
+A trace is diagnostic evidence, not a benchmark by itself. To evaluate a
+change, hold constant the model snapshot, provider, tasks, prompts,
+repetitions, profile, success checks, and timeout. Change only the Hermes
+source revision.
+
+A practical optimization loop is:
+
+1. collect representative ATOF traces with full-payload settings appropriate
+   for the data policy;
+2. use the scope tree and tool-call IDs to find repeated errors, retries,
+   oversized results, or unnecessary model turns;
+3. turn one observed behavior into a deterministic fixture and mechanical
+   success check;
+4. make one narrow tool, prompt, or agent-runtime change; and
+5. compare task success and trace-derived efficiency across pinned revisions.
+
+The public
+[`hermes-toolperf-evals`](https://github.com/NousResearch/hermes-toolperf-evals)
+repository contains nine error-inducing cases and the ATOF-scored harness used
+for the August 2026 core-toolset comparison.
+
+### Inspect the archived comparison without API calls
 
 ```bash
 git clone https://github.com/NousResearch/hermes-toolperf-evals.git
 cd hermes-toolperf-evals
-
 export TOOLPERF_REPO="$PWD"
+
 test -x "$TOOLPERF_REPO/abeval/run_all.sh"
 bash -n "$TOOLPERF_REPO/abeval/run_all.sh"
+sed -n '1,220p' "$TOOLPERF_REPO/results/2026-08-06_rerun/report.txt"
+tar tzf "$TOOLPERF_REPO/results/2026-08-06_rerun/atof-traces.tgz" | head
 ```
 
-If the repository is already cloned, start in its root instead of cloning it
-again. For example, the launcher in a checkout at
-`/path/to/hermes-toolperf-evals` is
-`/path/to/hermes-toolperf-evals/abeval/run_all.sh`.
+The canonical August 6 rerun contains 27 observations per arm and model:
 
-### Inspect the checked-in results without making API calls
+| Model | Arm | Success | LLM calls | Tool calls | Result KB | Mean wall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Claude Sonnet 4.5 | baseline | 89% | 2.9 | 2.2 | 17 | 16s |
+| Claude Sonnet 4.5 | fixes | 85% | 2.8 | 2.1 | 17 | 22s |
+| Qwen3 Coder 30B | baseline | 70% | 3.8 | 2.8 | 16 | 27s |
+| Qwen3 Coder 30B | fixes | 81% | 4.9 | 3.9 | 33 | 42s |
 
-The repository includes the canonical August 6 report and its raw ATOF traces.
-Inspect both before invoking a model:
+Those results show why success and efficiency must be read together. Several
+fixes let the weaker model recover and succeed by spending more turns. At only
+three repetitions per cell, a one-run success difference is not strong
+statistical evidence.
 
-```bash
-sed -n '1,220p' \
-  "$TOOLPERF_REPO/results/2026-08-06_rerun/report.txt"
-tar tzf \
-  "$TOOLPERF_REPO/results/2026-08-06_rerun/atof-traces.tgz" | head
-```
+The trace archive can reproduce trace-derived metrics. Some success checks
+also inspect files in the original run sandbox; those sandboxes are not in the
+archive, so `report.txt` remains the canonical success readout.
 
-The archive can be rescored for trace-derived metrics such as LLM turns, tool
-calls, errors, retries, result bytes, and wall time. It cannot independently
-reconstruct every task-success percentage because some success checks also
-inspect files in the original run sandboxes, and those sandboxes are not in
-the archive. Treat the checked-in `report.txt` as the canonical readout. These
-files do not show how Nemotron 3 Super behaves; that requires a new run.
+### Re-run the comparison with a pinned OpenAI model
 
-### Prepare the two Hermes revisions
+Return to the tool-performance repository root. The historical harness loads
+two Hermes trees by changing `PYTHONPATH`. The exact revisions are:
 
-The A/B harness does not compare two model responses from one installed copy
-of Hermes. It loads one Hermes source tree for the baseline arm and another
-for the fixes arm by changing `PYTHONPATH`. The checked-in rerun pins these
-Hermes commits:
+- baseline: `5b4d20b524c641a3c7a708a5dc8696a4c6a28588`
+- fixes: `f01c193be4aa034874ab2204c74d20e4e4360259`
 
-- Baseline: `5b4d20b524`, immediately before the tool-performance batch
-- Fixes: `f01c193be4`, the last tool-batch commit used by the rerun
-
-Create detached worktrees from a Hermes Agent clone. The default Hermes
-installer keeps its clone under `$HOME/.hermes/hermes-agent`:
+Create detached worktrees from the Hermes clone made by the standard
+installer:
 
 ```bash
 export HERMES_SOURCE="$HOME/.hermes/hermes-agent"
 export BASELINE_TREE=/tmp/hermes-toolperf-baseline
 export FIXES_TREE=/tmp/hermes-toolperf-fixes
 
-git -C "$HERMES_SOURCE" cat-file -e '5b4d20b524^{commit}'
-git -C "$HERMES_SOURCE" cat-file -e 'f01c193be4^{commit}'
+git -C "$HERMES_SOURCE" fetch origin \
+  5b4d20b524c641a3c7a708a5dc8696a4c6a28588 \
+  f01c193be4aa034874ab2204c74d20e4e4360259
 
 git -C "$HERMES_SOURCE" worktree add --detach \
-  "$BASELINE_TREE" 5b4d20b524
+  "$BASELINE_TREE" 5b4d20b524c641a3c7a708a5dc8696a4c6a28588
 git -C "$HERMES_SOURCE" worktree add --detach \
-  "$FIXES_TREE" f01c193be4
+  "$FIXES_TREE" f01c193be4aa034874ab2204c74d20e4e4360259
+
+git -C "$BASELINE_TREE" rev-parse HEAD
+git -C "$FIXES_TREE" rev-parse HEAD
 ```
 
-If either `cat-file` command fails, run `git -C "$HERMES_SOURCE" fetch origin`
-and retry. If a worktree path already exists, reuse it after confirming its
-revision with `git -C <path> rev-parse HEAD`; do not create it again.
+If a worktree path exists, verify and reuse it instead of running `worktree
+add` again.
 
-### Configure a dedicated evaluation home
-
-`run_all.sh` calls `python -m hermes_cli.main`, so `PYTHON` must point to an
-interpreter with the Hermes dependencies installed. The default Hermes
-installation provides one in its virtual environment:
+Configure an isolated evaluation profile. Keep `OPENAI_API_KEY` exported from
+step 2; do not put it in the profile:
 
 ```bash
 export PYTHON="$HERMES_SOURCE/venv/bin/python3"
 test -x "$PYTHON"
-"$PYTHON" -c 'import hermes_cli; print("Hermes Python environment is ready")'
 
-export ABEVAL_ROOT=/tmp/abeval-workspace-nemotron-super
-export ABEVAL_HOME=/tmp/hermes-toolperf-eval-home
+export MODEL=gpt-5.4-mini-2026-03-17
+export ABEVAL_ROOT=/tmp/abeval-openai-gpt54mini-20260317-timeout5
+export ABEVAL_HOME=/tmp/hermes-toolperf-openai-home
 mkdir -p "$ABEVAL_HOME"
 
-# Let the harness choose a separate ATOF file for every run.
 unset HERMES_NEMO_RELAY_PLUGINS_TOML
 
-HERMES_HOME="$ABEVAL_HOME" hermes config set model.provider nvidia
+HERMES_HOME="$ABEVAL_HOME" hermes config set model.provider openai-api
+HERMES_HOME="$ABEVAL_HOME" hermes config set model.default "$MODEL"
 HERMES_HOME="$ABEVAL_HOME" hermes config set \
-  model.default nvidia/nemotron-3-super-120b-a12b
-HERMES_HOME="$ABEVAL_HOME" hermes config set \
-  model.base_url https://integrate.api.nvidia.com/v1
+  model.base_url https://api.openai.com/v1
 HERMES_HOME="$ABEVAL_HOME" hermes config set \
   auxiliary.title_generation.enabled false
+HERMES_HOME="$ABEVAL_HOME" hermes config set approvals.timeout 5
 
 PYTHONPATH="$BASELINE_TREE" HERMES_HOME="$ABEVAL_HOME" \
   "$PYTHON" -m hermes_cli.main plugins enable observability/nemo_relay
 ```
 
-The last command deliberately uses the pinned baseline CLI. In those Hermes
-revisions, the NeMo Relay observer was opt-in and had to be recorded under
-`plugins.enabled` in the same `HERMES_HOME` used by the harness. Keep
-`NVIDIA_API_KEY` exported in the shell; do not write it into the evaluation
-home. Unsetting `HERMES_NEMO_RELAY_PLUGINS_TOML` also matters here: the
-harness sets per-run `HERMES_NEMO_RELAY_ATOF_*` variables so traces do not
-overwrite one shared file.
+This plugin command is intentionally limited to the two pinned historical
+revisions. Their harness sets per-run `HERMES_NEMO_RELAY_ATOF_*` variables;
+current Hermes ignores those legacy exporter variables.
 
-### Smoke-test one task
+The five-second approval timeout is also an experimental control. Two trap
+tasks intentionally propose commands that require approval. Without a user in
+the one-shot harness, the historical default can wait 300 seconds before
+returning the denial to the agent. Use the same value in both arms and record
+it with the results.
 
-Before launching the full battery, run one repetition of `err_python_env` in
-each arm:
+Smoke-test one case per arm:
 
 ```bash
 "$PYTHON" "$TOOLPERF_REPO/abeval/ab_eval.py" run \
-  --arm baseline \
-  --model "$MODEL" \
-  --reps 1 \
-  --pythonpath "$BASELINE_TREE" \
-  --only err_python_env
+  --arm baseline --model "$MODEL" --reps 1 \
+  --pythonpath "$BASELINE_TREE" --only err_python_env
 
 "$PYTHON" "$TOOLPERF_REPO/abeval/ab_eval.py" run \
-  --arm fixes \
-  --model "$MODEL" \
-  --reps 1 \
-  --pythonpath "$FIXES_TREE" \
-  --only err_python_env
+  --arm fixes --model "$MODEL" --reps 1 \
+  --pythonpath "$FIXES_TREE" --only err_python_env
 
-"$PYTHON" "$TOOLPERF_REPO/abeval/ab_eval.py" report \
-  --models "$MODEL"
+"$PYTHON" "$TOOLPERF_REPO/abeval/ab_eval.py" report --models "$MODEL"
 ```
 
-Inspect the report and the files under `$ABEVAL_ROOT/results` before scaling
-up. A startup or provider failure with empty output is intentionally not
-recorded; rerunning the same command retries that run ID.
-
-### Run the full single-model comparison
-
-After the smoke test succeeds, use the launcher at its actual path:
+Then run the full 54-observation comparison:
 
 ```bash
 "$TOOLPERF_REPO/abeval/run_all.sh" \
-  "$BASELINE_TREE" \
-  "$FIXES_TREE" \
-  3 \
-  "$MODEL"
+  "$BASELINE_TREE" "$FIXES_TREE" 3 "$MODEL"
 ```
 
-For one model, the full command runs 54 tasks: two arms times nine cases times
-three repetitions. It uses hosted inference and can consume meaningful time
-and API quota. The harness permits resuming because completed run IDs in each
-`meta.jsonl` file are skipped.
+The count is `2 arms × 9 tasks × 3 repetitions = 54`. Completed run IDs are
+skipped, so the launcher is resume-safe. Each run has a 600-second timeout and
+hosted inference can consume meaningful time and API quota.
 
-The two source paths should always point to pinned Hermes revisions.
-`PYTHONPATH` selects the tree for each arm, but it should not be the only
-experimental detail you record. Save the exact revisions, task fixtures,
-model configuration, provider failures, process timing, success checks, and
-raw traces.
+### Verified OpenAI result
 
-Three repetitions per cell can reveal large regressions, but small percentage changes at `n=3` are not strong evidence. Inspect the individual runs and separate endpoint or startup failures from agent behavior.
+The full command above was run on August 30, 2026 with the documented model
+snapshot and five-second approval timeout. All 54 observations wrote metadata
+and ATOF traces:
+
+| Arm | n | Success | LLM calls | Tool calls | Result KB | Mean wall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 27 | 78% | 3.8 | 3.6 | 21 | 14s |
+| Fixes | 27 | 85% | 3.6 | 3.2 | 14 | 13s |
+
+The fixes arm recovered from all three blocked inline-script attempts, while
+the baseline recovered once. Both arms still missed hidden-directory search
+matches, and each had one failed large-output repetition. Read the complete
+[report and failure audit](results/2026-08-30_openai_gpt54mini/README.md)
+before using the aggregate numbers in a blog post.
+
+When interpreting the output:
+
+- use exact model snapshots and full Git SHAs;
+- inspect every sub-100% cell and any provider/startup failure;
+- treat `n=3` as an exploratory regression signal, not a confidence claim;
+- compare task success before celebrating lower latency or fewer calls; and
+- retain `meta.jsonl`, ATOF files, prompts, fixtures, and environment details.
 
 ## Troubleshooting
 
-### Hermes reports `Unknown provider 'nvidia'`
+### No ATOF file appears
 
-Check the installed version:
+Check all three conditions:
 
 ```bash
 hermes --version
+test -f "$HERMES_NEMO_RELAY_PLUGINS_TOML"
+python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' \
+  "$HERMES_NEMO_RELAY_PLUGINS_TOML"
 ```
 
-If it is older than v0.19.1, update Hermes and refresh the shell's command cache:
+Do not use `--safe-mode`; it disables custom plugin configuration. On current
+Hermes, do not run `hermes plugins enable observability/nemo_relay`.
 
-```bash
-hermes update
-hash -r
-hermes --version
-```
+### Hermes reaches the turn limit without `VALUE=42`
 
-Review `git status` in the Hermes installation directory before updating if you maintain local modifications. The updater may need to preserve or stash those changes. After upgrading, confirm that NVIDIA NIM appears in `hermes model`, then repeat the configuration commands in step 2.
+Use the exact prompt in step 4. An open-ended request such as “inspect the
+project and follow the README” gives the model freedom to explore unrelated
+files and can turn a one-command task into many calls. Summarize the resulting
+trace to see whether the failure was a provider stall, blocked tool call, or
+agent behavior.
 
-### `hermes chat` prints nothing and appears stuck
+### The ATOF file exists but ATIF is missing
 
-First, repeat the direct endpoint smoke test from step 2. If it times out,
-Hermes is waiting on the provider rather than looping through tools. Confirm
-that the model works in the NVIDIA API catalog, check VPN or proxy rules, and
-retry later if the hosted endpoint is degraded.
+ATIF is written when the top-level agent scope closes and subscribers flush.
+Let the one-shot command exit normally. If it was interrupted, rerun it and
+check `$HERMES_HOME/logs/agent.log` for Relay configuration errors.
 
-If the smoke test succeeds, rerun the sample without `--quiet` and retain the
-`--run-budget 180` guardrail. Then summarize the partial Relay trace. A trace
-with an `llm` start but no matching `llm` end or tool call means the request
-did not return before the budget or interruption:
+### A provider request hangs
 
-```bash
-python3 scripts/summarize_atof.py "$HERMES_HOME/atof/run.jsonl"
-```
+Repeat the direct endpoint test from step 2. If it fails, fix the provider
+path first. Retain `--run-budget 120` so a stale request cannot hold the
+tutorial indefinitely.
 
-## Run the local checks
+## Run repository checks
 
-The repository tests use synthetic events and do not require Hermes or an API key:
+These checks use synthetic events and do not need Hermes or an API key:
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m py_compile sample-project/sample.py scripts/summarize_atof.py
+python3 -m py_compile \
+  sample-project/sample.py \
+  scripts/render_relay_config.py \
+  scripts/summarize_atof.py
 ```
 
 ## References
 
-- [NVIDIA NeMo Relay documentation](https://docs.nvidia.com/nemo/relay/about-nemo-relay/overview)
+- [NVIDIA NeMo Relay overview](https://docs.nvidia.com/nemo/relay/about-nemo-relay/overview)
 - [NeMo Relay observability configuration](https://docs.nvidia.com/nemo/relay/configure-plugins/observability/configuration)
 - [ATOF core specification](https://docs.nvidia.com/nemo/relay/latest/reference/atof-event-format)
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 - [Hermes tool-performance evaluation harness](https://github.com/NousResearch/hermes-toolperf-evals)
+- [OpenAI API authentication](https://developers.openai.com/api/reference/overview#authentication)

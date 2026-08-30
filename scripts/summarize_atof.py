@@ -7,10 +7,10 @@ import argparse
 import collections
 import json
 import os
-from pathlib import Path
 import sys
-from typing import Any, Iterable
-
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
 
 Event = dict[str, Any]
 
@@ -36,7 +36,7 @@ def load_events(path: Path) -> list[Event]:
                     f"{path}:{line_number}: invalid JSON: {exc.msg}"
                 ) from exc
             if not isinstance(event, dict):
-                raise ValueError(
+                raise TypeError(
                     f"{path}:{line_number}: expected a JSON object"
                 )
             events.append(event)
@@ -72,6 +72,45 @@ def is_error_status(value: str | None) -> bool:
     if value is None:
         return False
     return value.strip().upper() not in {"OK", "SUCCESS", "UNSET"}
+
+
+def event_data(event: Event) -> Any:
+    value = event.get("data")
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+def tool_event_failed(event: Event) -> bool:
+    """Detect failures reported by either the scope or the tool payload.
+
+    OpenTelemetry status describes whether the tool scope itself completed.
+    Hermes can therefore record ``otel.status_code=OK`` while the tool result
+    contains a blocked command, non-zero exit code, or explicit error.
+    """
+    if is_error_status(status_value(event)):
+        return True
+
+    data = event_data(event)
+    if not isinstance(data, dict):
+        return False
+
+    if data.get("error") not in (None, "", False):
+        return True
+    exit_code = data.get("exit_code")
+    if (
+        isinstance(exit_code, int)
+        and not isinstance(exit_code, bool)
+        and exit_code != 0
+    ):
+        return True
+    if data.get("success") is False:
+        return True
+    payload_status = str(data.get("status", "")).strip().lower()
+    return payload_status in {"blocked", "error", "failed", "failure", "timeout"}
 
 
 def event_shape(event: Event) -> tuple[Any, Any, Any, Any]:
@@ -111,7 +150,7 @@ def summarize(events: list[Event]) -> dict[str, Any]:
         ),
         "tool_calls": sum(is_scope(event, "tool", "start") for event in events),
         "tool_errors": sum(
-            is_error_status(status_value(event)) for event in tool_end_events
+            tool_event_failed(event) for event in tool_end_events
         ),
         "statuses": statuses,
         "shapes": collections.Counter(event_shape(event) for event in events),
@@ -179,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         events = load_events(args.path)
-    except (OSError, ValueError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -189,4 +228,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
