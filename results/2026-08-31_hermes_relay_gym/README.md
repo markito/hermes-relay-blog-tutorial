@@ -116,7 +116,7 @@ using either set as source evidence.
 | Component | Revision used | Qualification boundary |
 |---|---|---|
 | Hermes Agent | PR [#96633](https://github.com/NousResearch/hermes-agent/pull/96633), `c3e86f70553adb52d4e2f4165f3697582045dfbc`, reported version `0.20.6` | The live runs also used uncommitted stream and correlation changes. The stream fix is now proposed separately in [#99681](https://github.com/NousResearch/hermes-agent/pull/99681); that PR is not the exact code used for this receipt. |
-| NeMo Relay | `0.8.1` tag, `97466cd4cbe3147f28975453ac373b9a3033f5d6` | The live runs also used an unpublished, narrow response-less-retry ATIF projection change. |
+| NeMo Relay | `0.8.1` tag, `97466cd4cbe3147f28975453ac373b9a3033f5d6` | The live runs also used a local precursor of the narrow response-less-retry correction now proposed in [#954](https://github.com/NVIDIA/NeMo-Relay/pull/954). The final PR code was replayed against all six captured ATOF files; it was not the exact binary used for the provider calls. |
 | NeMo Gym | PR [#2737](https://github.com/NVIDIA-NeMo/Gym/pull/2737), `872f52deed34db9bcbd8ec3cc4f5886f28fd2991`, reported version `0.5.1` | The real `gym eval reverify --input-format atif` path and stateless MCQA server were used. No model call occurs during rescoring. |
 | Model | `nvidia/nemotron-3-super-120b-a12b` | Live NVIDIA-hosted Chat Completions traffic through Hermes. |
 | Host | macOS arm64, 14 CPUs, 48 GiB RAM | Hermes, Relay, and Gym ran locally; the model was remote. |
