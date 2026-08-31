@@ -13,9 +13,13 @@ from pathlib import Path
 from typing import Any
 
 Event = dict[str, Any]
+SUPPORTED_ATOF_VERSIONS = {"0.1"}
 
 
 def default_trace_path() -> Path | None:
+    relay_output_root = os.environ.get("RELAY_OUTPUT_ROOT")
+    if relay_output_root:
+        return Path(relay_output_root) / "atof" / "run.jsonl"
     hermes_home = os.environ.get("HERMES_HOME")
     if not hermes_home:
         return None
@@ -44,7 +48,80 @@ def load_events(path: Path) -> list[Event]:
     if not events:
         raise ValueError(f"{path}: no ATOF events found")
 
+    validate_events(events, path)
     return events
+
+
+def _nonempty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_events(events: list[Event], path: Path | None = None) -> None:
+    """Validate the lifecycle invariants used by this tutorial.
+
+    This is intentionally narrower than a general ATOF schema validator. It
+    verifies the ATOF version and the balanced scope lifecycle needed to make
+    the tutorial's attempt and tool counts meaningful.
+    """
+    errors: list[str] = []
+    scopes: dict[str, list[tuple[int, Event]]] = collections.defaultdict(list)
+    source = str(path) if path is not None else "ATOF stream"
+
+    for line_number, event in enumerate(events, start=1):
+        prefix = f"event {line_number}"
+        version = event.get("atof_version")
+        if version not in SUPPORTED_ATOF_VERSIONS:
+            errors.append(
+                f"{prefix}: unsupported or missing atof_version {version!r}"
+            )
+        if not _nonempty_string(event.get("kind")):
+            errors.append(f"{prefix}: kind must be a non-empty string")
+        if not _nonempty_string(event.get("name")):
+            errors.append(f"{prefix}: name must be a non-empty string")
+        event_uuid = event.get("uuid")
+        if not _nonempty_string(event_uuid):
+            errors.append(f"{prefix}: uuid must be a non-empty string")
+
+        if event.get("kind") != "scope":
+            continue
+        if not _nonempty_string(event.get("category")):
+            errors.append(f"{prefix}: scope category must be a non-empty string")
+        if event.get("scope_category") not in {"start", "end"}:
+            errors.append(f"{prefix}: scope_category must be start or end")
+        if _nonempty_string(event_uuid):
+            scopes[str(event_uuid)].append((line_number, event))
+
+    for event_uuid, records in scopes.items():
+        starts = [record for record in records if record[1].get("scope_category") == "start"]
+        ends = [record for record in records if record[1].get("scope_category") == "end"]
+        if len(starts) != 1 or len(ends) != 1:
+            errors.append(
+                f"scope {event_uuid}: expected one start and one end, "
+                f"found {len(starts)} start and {len(ends)} end"
+            )
+            continue
+
+        start_line, start = starts[0]
+        end_line, end = ends[0]
+        if start_line >= end_line:
+            errors.append(f"scope {event_uuid}: end precedes start")
+        for field in ("category", "name", "parent_uuid"):
+            if start.get(field) != end.get(field):
+                errors.append(
+                    f"scope {event_uuid}: {field} differs between start and end"
+                )
+        start_call_id = metadata(start).get("tool_call_id")
+        end_call_id = metadata(end).get("tool_call_id")
+        if start_call_id != end_call_id and (start_call_id or end_call_id):
+            errors.append(
+                f"scope {event_uuid}: tool_call_id differs between start and end"
+            )
+
+    if errors:
+        detail = "\n".join(f"  - {error}" for error in errors[:20])
+        if len(errors) > 20:
+            detail += f"\n  - {len(errors) - 20} additional error(s)"
+        raise ValueError(f"{source}: invalid ATOF lifecycle:\n{detail}")
 
 
 def metadata(event: Event) -> dict[str, Any]:
@@ -84,16 +161,13 @@ def event_data(event: Event) -> Any:
     return value
 
 
-def tool_event_failed(event: Event) -> bool:
-    """Detect failures reported by either the scope or the tool payload.
+def tool_payload_failed(event: Event) -> bool:
+    """Heuristically detect failures reported in a tool result payload.
 
-    OpenTelemetry status describes whether the tool scope itself completed.
-    Hermes can therefore record ``otel.status_code=OK`` while the tool result
-    contains a blocked command, non-zero exit code, or explicit error.
+    This is not a universal tool-result schema. It recognizes the common
+    Hermes fields used by the tutorial and reports the result separately from
+    Relay's OpenTelemetry scope status.
     """
-    if is_error_status(status_value(event)):
-        return True
-
     data = event_data(event)
     if not isinstance(data, dict):
         return False
@@ -113,6 +187,30 @@ def tool_event_failed(event: Event) -> bool:
     return payload_status in {"blocked", "error", "failed", "failure", "timeout"}
 
 
+def tool_event_failed(event: Event) -> bool:
+    return is_error_status(status_value(event)) or tool_payload_failed(event)
+
+
+def llm_usage(event: Event) -> dict[str, Any]:
+    data = event_data(event)
+    if not isinstance(data, dict):
+        return {}
+    usage = data.get("usage")
+    return usage if isinstance(usage, dict) else {}
+
+
+def integer_metric(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def cached_tokens(usage: dict[str, Any]) -> int:
+    direct = integer_metric(usage.get("cached_tokens"))
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        return max(direct, integer_metric(details.get("cached_tokens")))
+    return direct
+
+
 def event_shape(event: Event) -> tuple[Any, Any, Any, Any]:
     return (
         event.get("kind"),
@@ -128,6 +226,12 @@ def count_present(events: Iterable[Event], field: str) -> int:
 
 def summarize(events: list[Event]) -> dict[str, Any]:
     tool_end_events = [event for event in events if is_scope(event, "tool", "end")]
+    llm_start_events = [event for event in events if is_scope(event, "llm", "start")]
+    llm_end_events = [event for event in events if is_scope(event, "llm", "end")]
+    response_bearing_llm_ends = [
+        event for event in llm_end_events if event_data(event) is not None
+    ]
+    llm_usages = [llm_usage(event) for event in response_bearing_llm_ends]
     statuses = collections.Counter(
         status
         for event in tool_end_events
@@ -145,12 +249,52 @@ def summarize(events: list[Event]) -> dict[str, Any]:
         "versions": collections.Counter(
             str(event.get("atof_version", "missing")) for event in events
         ),
-        "completed_llm_scopes": sum(
-            is_scope(event, "llm", "end") for event in events
+        "llm_attempts_started": len(llm_start_events),
+        "llm_attempts_ended": len(llm_end_events),
+        "llm_response_bearing_ends": len(response_bearing_llm_ends),
+        "llm_error_ends": sum(
+            is_error_status(status_value(event)) for event in llm_end_events
+        ),
+        "llm_response_less_error_ends": sum(
+            is_error_status(status_value(event)) and event_data(event) is None
+            for event in llm_end_events
+        ),
+        "logical_llm_calls_started": sum(
+            is_scope(event, "function", "start")
+            and event.get("name") == "hermes.logical_llm_call"
+            for event in events
+        ),
+        "logical_llm_calls_ended": sum(
+            is_scope(event, "function", "end")
+            and event.get("name") == "hermes.logical_llm_call"
+            for event in events
         ),
         "tool_calls": sum(is_scope(event, "tool", "start") for event in events),
         "tool_errors": sum(
             tool_event_failed(event) for event in tool_end_events
+        ),
+        "tool_scope_errors": sum(
+            is_error_status(status_value(event)) for event in tool_end_events
+        ),
+        "tool_payload_failures": sum(
+            tool_payload_failed(event) for event in tool_end_events
+        ),
+        "prompt_tokens": sum(
+            integer_metric(usage.get("prompt_tokens")) for usage in llm_usages
+        ),
+        "completion_tokens": sum(
+            integer_metric(usage.get("completion_tokens")) for usage in llm_usages
+        ),
+        "cached_tokens": sum(cached_tokens(usage) for usage in llm_usages),
+        "models": collections.Counter(
+            str(data["model"])
+            for event in response_bearing_llm_ends
+            if isinstance((data := event_data(event)), dict) and data.get("model")
+        ),
+        "providers": collections.Counter(
+            str(provider)
+            for event in llm_end_events
+            if (provider := metadata(event).get("hermes.provider"))
         ),
         "statuses": statuses,
         "shapes": collections.Counter(event_shape(event) for event in events),
@@ -167,9 +311,39 @@ def print_summary(path: Path, summary: dict[str, Any], limit: int) -> None:
     for version, count in summary["versions"].most_common():
         print(f"  {version}: {count}")
 
-    print(f"completed LLM scopes: {summary['completed_llm_scopes']}")
+    print(
+        "physical LLM attempts: "
+        f"{summary['llm_attempts_started']} started / "
+        f"{summary['llm_attempts_ended']} ended"
+    )
+    print(f"LLM ends with responses: {summary['llm_response_bearing_ends']}")
+    print(f"LLM ends with error status: {summary['llm_error_ends']}")
+    print(
+        "response-less LLM errors: "
+        f"{summary['llm_response_less_error_ends']}"
+    )
+    print(
+        "logical LLM calls: "
+        f"{summary['logical_llm_calls_started']} started / "
+        f"{summary['logical_llm_calls_ended']} ended"
+    )
     print(f"tool calls: {summary['tool_calls']}")
-    print(f"tool errors: {summary['tool_errors']}")
+    print(f"tool failures (combined heuristic): {summary['tool_errors']}")
+    print(f"  Relay scope errors: {summary['tool_scope_errors']}")
+    print(f"  payload failure signals: {summary['tool_payload_failures']}")
+    print("LLM usage from response-bearing ends:")
+    print(f"  prompt tokens: {summary['prompt_tokens']}")
+    print(f"  completion tokens: {summary['completion_tokens']}")
+    print(f"  cached tokens: {summary['cached_tokens']}")
+
+    print("observed providers and models:")
+    if summary["providers"] or summary["models"]:
+        for provider, count in summary["providers"].most_common():
+            print(f"  provider {provider}: {count}")
+        for model, count in summary["models"].most_common():
+            print(f"  model {model}: {count}")
+    else:
+        print("  none recorded")
 
     print("tool-end statuses:")
     if summary["statuses"]:
@@ -197,7 +371,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         nargs="?",
         type=Path,
         default=default_trace_path(),
-        help="ATOF JSONL path; defaults to $HERMES_HOME/atof/run.jsonl",
+        help=(
+            "ATOF JSONL path; defaults to $RELAY_OUTPUT_ROOT/atof/run.jsonl "
+            "or the legacy $HERMES_HOME/atof/run.jsonl"
+        ),
     )
     parser.add_argument(
         "--limit",
