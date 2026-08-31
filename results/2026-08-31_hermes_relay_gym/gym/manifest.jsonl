@@ -1,0 +1,6 @@
+{"trajectory_path":"../atif/baseline-1.json","_ng_task_index":0,"_ng_rollout_index":0,"expected_sha256":"ff1f958cfe7081c3ebfe5ad2e0408ee47c5dfed9b8aab386166db7781fdf93f5"}
+{"trajectory_path":"../atif/baseline-2.json","_ng_task_index":1,"_ng_rollout_index":0,"expected_sha256":"7b3f78b11aaabf2e11bbf27bb6364c31a34ccf27db622b9e833202f7541da1e0"}
+{"trajectory_path":"../atif/baseline-3.json","_ng_task_index":2,"_ng_rollout_index":0,"expected_sha256":"2b88bb469e1516ee544782eb76455a4b29dba04866e8cd14e963768e3dc59ad4"}
+{"trajectory_path":"../atif/treatment-1.json","_ng_task_index":3,"_ng_rollout_index":0,"expected_sha256":"b156bd96520b7921cd0dc21ab7a407a84d297aecde25c9476bd8b9b74829fdce"}
+{"trajectory_path":"../atif/treatment-2.json","_ng_task_index":4,"_ng_rollout_index":0,"expected_sha256":"68ec61a58c2b0f0b3fe8803dbaa0754feb8148cdd3a7cc44d8667ba89a97a62a"}
+{"trajectory_path":"../atif/treatment-3.json","_ng_task_index":5,"_ng_rollout_index":0,"expected_sha256":"89857f33dda3a5a0dba64327fd01454aec994f1bd2ca4ff6e9657b2d2dc91dbf"}

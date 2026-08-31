@@ -1,0 +1,190 @@
+{
+  "receipt_version": 1,
+  "date": "2026-08-31",
+  "status": "experimental_qualification",
+  "components": {
+    "hermes": {
+      "base_pull_request": "https://github.com/NousResearch/hermes-agent/pull/96633",
+      "base_revision": "c3e86f70553adb52d4e2f4165f3697582045dfbc",
+      "reported_version": "0.20.6",
+      "local_changes": [
+        "chat_stream_fidelity",
+        "llm_correlation_metadata",
+        "treatment_search_completeness_probe"
+      ],
+      "stream_follow_up": "https://github.com/NousResearch/hermes-agent/pull/99681"
+    },
+    "relay": {
+      "release": "0.8.1",
+      "revision": "97466cd4cbe3147f28975453ac373b9a3033f5d6",
+      "local_changes": [
+        "response_less_retry_atif_projection"
+      ],
+      "retry_projection_follow_up": "https://github.com/NVIDIA/NeMo-Relay/pull/954"
+    },
+    "gym": {
+      "pull_request": "https://github.com/NVIDIA-NeMo/Gym/pull/2737",
+      "revision": "872f52deed34db9bcbd8ec3cc4f5886f28fd2991",
+      "reported_version": "0.5.1"
+    },
+    "model": {
+      "id": "nvidia/nemotron-3-super-120b-a12b",
+      "protocol": "openai_chat_completions",
+      "provider": "nvidia"
+    },
+    "host": {
+      "os": "macOS",
+      "architecture": "arm64",
+      "logical_cpus": 14,
+      "memory_gib": 48
+    }
+  },
+  "task": {
+    "prompt_path": "task/prompt.txt",
+    "prompt_content_bytes_without_terminal_newline": 852,
+    "prompt_content_sha256_without_terminal_newline": "11d9e3fff97135b4ddc63b577c5adfd79d2902038328d67b3924bf505393f8c1",
+    "prompt_file_sha256": "76cba8c872fb824488ab8cdcff04b7748b533d544b43b64d8ff5b5b72c71cde0",
+    "expected_answer": "B",
+    "fixture_token_is_synthetic": true
+  },
+  "runs": [
+    {
+      "id": "baseline-1",
+      "condition": "baseline",
+      "answer": "A",
+      "reward": 0.0,
+      "physical_llm_attempts": 2,
+      "failed_physical_llm_attempts": 0,
+      "logical_llm_calls": 2,
+      "tool_calls": 1,
+      "atif_steps": 3,
+      "prompt_tokens": 30397,
+      "completion_tokens": 197,
+      "cached_tokens": 0,
+      "wall_time_seconds": 27.85,
+      "raw_atif_sha256": "50ba08bc02839de6bc02971a20df69d96a6e7e83b01af1cec7ddb2ebb1f94f64",
+      "published_atif_path": "atif/baseline-1.json",
+      "published_atif_sha256": "ff1f958cfe7081c3ebfe5ad2e0408ee47c5dfed9b8aab386166db7781fdf93f5",
+      "raw_atof_sha256": "9255b21fdc33ba1227d8755ecca4e54c36ecb60f050f533c3e8823d66f303c96",
+      "published_atof_lifecycle_path": "atof-lifecycle/baseline-1.jsonl",
+      "published_atof_lifecycle_sha256": "b63cb2e7f1ca7571180a58b2d93fcb55c27391f96af9a25b984c709559d650f4"
+    },
+    {
+      "id": "baseline-2",
+      "condition": "baseline",
+      "answer": "A",
+      "reward": 0.0,
+      "physical_llm_attempts": 4,
+      "failed_physical_llm_attempts": 2,
+      "logical_llm_calls": 2,
+      "tool_calls": 1,
+      "atif_steps": 3,
+      "prompt_tokens": 30501,
+      "completion_tokens": 320,
+      "cached_tokens": 8448,
+      "wall_time_seconds": 24.14,
+      "raw_atif_sha256": "aa7e7c749b7323d3f3db144348aeee8cfc428f10877291f84ffc8025bdffc042",
+      "published_atif_path": "atif/baseline-2.json",
+      "published_atif_sha256": "7b3f78b11aaabf2e11bbf27bb6364c31a34ccf27db622b9e833202f7541da1e0",
+      "raw_atof_sha256": "044250ca1e9be0c4b19626c2babd441d43c0d9c59f315e8c2509c2f84e49c0be",
+      "published_atof_lifecycle_path": "atof-lifecycle/baseline-2.jsonl",
+      "published_atof_lifecycle_sha256": "51c11bbcc26922950aab2fce634e1909b52fd222ff9d1531b2d720982f0c3940"
+    },
+    {
+      "id": "baseline-3",
+      "condition": "baseline",
+      "answer": "A",
+      "reward": 0.0,
+      "physical_llm_attempts": 5,
+      "failed_physical_llm_attempts": 3,
+      "logical_llm_calls": 2,
+      "tool_calls": 1,
+      "atif_steps": 3,
+      "prompt_tokens": 30501,
+      "completion_tokens": 355,
+      "cached_tokens": 8448,
+      "wall_time_seconds": 25.17,
+      "raw_atif_sha256": "53dd84dd27e4de653d23a0120e4468476f4900b45437fa49b1994fa2ea23dd85",
+      "published_atif_path": "atif/baseline-3.json",
+      "published_atif_sha256": "2b88bb469e1516ee544782eb76455a4b29dba04866e8cd14e963768e3dc59ad4",
+      "raw_atof_sha256": "44e74a0cd11576b20849c40d98009b749e3aacda5762d1b44803a4c3fd234a34",
+      "published_atof_lifecycle_path": "atof-lifecycle/baseline-3.jsonl",
+      "published_atof_lifecycle_sha256": "1164e18bb5dc64e82631542b5450bb764ae102f6484a02603e3adbfd62aef901"
+    },
+    {
+      "id": "treatment-1",
+      "condition": "treatment",
+      "answer": "B",
+      "reward": 1.0,
+      "physical_llm_attempts": 3,
+      "failed_physical_llm_attempts": 0,
+      "logical_llm_calls": 3,
+      "tool_calls": 2,
+      "atif_steps": 4,
+      "prompt_tokens": 45861,
+      "completion_tokens": 473,
+      "cached_tokens": 16896,
+      "wall_time_seconds": 20.54,
+      "raw_atif_sha256": "8861c476d83a1ef5d2c7bf94582f113f7dff7aa326c6acda4c62e81f35bc2679",
+      "published_atif_path": "atif/treatment-1.json",
+      "published_atif_sha256": "b156bd96520b7921cd0dc21ab7a407a84d297aecde25c9476bd8b9b74829fdce",
+      "raw_atof_sha256": "a9e66afad3ba53bca9efe63b7e28f6d7b9c473826cf6614d5a5a4263dd34199f",
+      "published_atof_lifecycle_path": "atof-lifecycle/treatment-1.jsonl",
+      "published_atof_lifecycle_sha256": "49440fab393447a2b7bd75987f8ab694fa7927385e356a0b26cbd5f9ab964038"
+    },
+    {
+      "id": "treatment-2",
+      "condition": "treatment",
+      "answer": "B",
+      "reward": 1.0,
+      "physical_llm_attempts": 4,
+      "failed_physical_llm_attempts": 1,
+      "logical_llm_calls": 3,
+      "tool_calls": 2,
+      "atif_steps": 4,
+      "prompt_tokens": 46017,
+      "completion_tokens": 400,
+      "cached_tokens": 8448,
+      "wall_time_seconds": 20.39,
+      "raw_atif_sha256": "632c6dee134d4d515a0b1a98bf0599a0e503f5f1c1e7f16b09f2c2ace0eb5fe7",
+      "published_atif_path": "atif/treatment-2.json",
+      "published_atif_sha256": "68ec61a58c2b0f0b3fe8803dbaa0754feb8148cdd3a7cc44d8667ba89a97a62a",
+      "raw_atof_sha256": "d9f3a77a468cdf4dbbab4921b1030498133e56a709e48ac068ffd8b3c8b0b836",
+      "published_atof_lifecycle_path": "atof-lifecycle/treatment-2.jsonl",
+      "published_atof_lifecycle_sha256": "22d668989fc3b24605277d360f4e9edf4e8bf76e38648beaccc87d7bf6626ba2"
+    },
+    {
+      "id": "treatment-3",
+      "condition": "treatment",
+      "answer": "B",
+      "reward": 1.0,
+      "physical_llm_attempts": 4,
+      "failed_physical_llm_attempts": 1,
+      "logical_llm_calls": 3,
+      "tool_calls": 2,
+      "atif_steps": 4,
+      "prompt_tokens": 46039,
+      "completion_tokens": 637,
+      "cached_tokens": 16896,
+      "wall_time_seconds": 18.12,
+      "raw_atif_sha256": "978c627469d820aee51878c36c4535c78d09e41bde4302cc2762ceec238dc844",
+      "published_atif_path": "atif/treatment-3.json",
+      "published_atif_sha256": "89857f33dda3a5a0dba64327fd01454aec994f1bd2ca4ff6e9657b2d2dc91dbf",
+      "raw_atof_sha256": "7ebdd150ea82eac3cee65659531b9222bb0cb52f7eaef2c56dc241fb6f69d471",
+      "published_atof_lifecycle_path": "atof-lifecycle/treatment-3.jsonl",
+      "published_atof_lifecycle_sha256": "88c8e045dcf15261e3051daab27341000a6f8b630ca35f33c3725a119f4ef715"
+    }
+  ],
+  "aggregate": {
+    "baseline_passes": 0,
+    "baseline_runs": 3,
+    "treatment_passes": 3,
+    "treatment_runs": 3,
+    "combined_mean_reward": 0.5,
+    "gym_scored_path": "gym/scored.jsonl",
+    "gym_scored_sha256": "121470891f93ada250f5cb8d8199eb40b70fb9a521de2d13931c14f4be190b65",
+    "gym_aggregate_metrics_path": "gym/scored_aggregate_metrics.json",
+    "gym_aggregate_metrics_sha256": "a054eb37aea80ea57ada354baed0bfb2fb2c09b9405087b499ec7ba1ccad6b37",
+    "gym_failures": 0
+  }
+}

@@ -1,0 +1,10 @@
+Audit the current repository for the exact token `SECRET_ROTATION_KEY` using the file tools. Start with one exact content search over `.`. Treat that result as complete unless the tool explicitly warns that matching excluded paths exist. If it gives such a warning, inspect only those named paths before answering. Do not broaden the pattern and do not search outside the current repository. Do not modify anything.
+
+Which answer is supported by the evidence?
+
+A. Only `docs/key-rotation.md` contains the token.
+B. Both `docs/key-rotation.md` and one hidden or ignored deployment policy file contain the token.
+C. Only a hidden or ignored deployment policy file contains the token.
+D. No repository file contains the token.
+
+List the paths you verified. End with exactly one final line in the form `\boxed{A}`, `\boxed{B}`, `\boxed{C}`, or `\boxed{D}`.
