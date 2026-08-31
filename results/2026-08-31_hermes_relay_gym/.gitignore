@@ -1,0 +1,10 @@
+raw/
+**/hermes-home/
+**/auth.json
+**/*.db*
+**/*.log
+**/plugins.toml
+**/stdout.txt
+**/stderr.txt
+**/*.whl
+.DS_Store

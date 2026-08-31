@@ -1,0 +1,7 @@
+hermes_mcqa:
+  resources_servers:
+    mcqa:
+      entrypoint: app.py
+      domain: knowledge
+      grading_mode: strict_single_letter_boxed
+      expose_tools_over_mcp: false
